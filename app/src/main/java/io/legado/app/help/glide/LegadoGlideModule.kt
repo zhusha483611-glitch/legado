@@ -44,8 +44,7 @@ class LegadoGlideModule : AppGlideModule() {
         val bitmapPool = AsyncRecycleBitmapPool(calculator.bitmapPoolSize)
         builder.setMemorySizeCalculator(calculator)
         builder.setBitmapPool(bitmapPool)
-        // 磁盘缓存从1GB调整为500MB，平衡存储空间与缓存效果
-        builder.setDiskCache(InternalCacheDiskCacheFactory(context, 1024 * 1024 * 500))
+        builder.setDiskCache(InternalCacheDiskCacheFactory(context, 1024 * 1024 * 1000))
         if (!BuildConfig.DEBUG && !AppConfig.recordLog) {
             builder.setLogLevel(Log.ERROR)
         }

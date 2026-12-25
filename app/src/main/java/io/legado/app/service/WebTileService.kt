@@ -61,14 +61,14 @@ class WebTileService : TileService() {
                     try {
                         WebService.startForeground(this)
                     } catch (e: ForegroundServiceStartNotAllowedException) {
-                        e.printOnDebug()
+                        e.printStackTrace()
                     }
                     dialog.dismiss()
                 }
                 try {
                     showDialog(dialog)
                 } catch (e: BadTokenException) {
-                    e.printOnDebug()
+                    e.printStackTrace()
                 }
             } else {
                 WebService.start(this)

@@ -1,7 +1,6 @@
 package io.legado.app.lib.cronet
 
 import androidx.annotation.Keep
-import io.legado.app.constant.AppLog
 import okhttp3.RequestBody
 import okio.BufferedSource
 import okio.Pipe
@@ -55,7 +54,7 @@ class LargeBodyUploadProvider(
                 body.writeTo(writeSink)
                 writeSink.flush()
             } catch (e: IOException) {
-                AppLog.put("LargeBodyUploadProvider fillBuffer失败", e)
+                e.printStackTrace()
             }
 
         }

@@ -188,8 +188,8 @@ class AudioPlayService : BaseService(),
     override fun onDestroy() {
         super.onDestroy()
         if (useWakeLock) {
-            if (wakeLock.isHeld) wakeLock.release()
-            wifiLock?.takeIf { it.isHeld }?.release()
+            wakeLock.release()
+            wifiLock?.release()
         }
         isRun = false
         abandonFocus()
@@ -208,9 +208,10 @@ class AudioPlayService : BaseService(),
     /**
      * 播放音频
      */
+    @SuppressLint("WakelockTimeout")
     private fun play() {
         if (useWakeLock) {
-            wakeLock.acquire(10 * 60 * 1000L)
+            wakeLock.acquire()
             wifiLock?.acquire()
         }
         upAudioPlayNotification()
@@ -244,8 +245,8 @@ class AudioPlayService : BaseService(),
      */
     private fun pause(abandonFocus: Boolean = true) {
         if (useWakeLock) {
-            if (wakeLock.isHeld) wakeLock.release()
-            wifiLock?.takeIf { it.isHeld }?.release()
+            wakeLock.release()
+            wifiLock?.release()
         }
         try {
             pause = true
@@ -267,9 +268,10 @@ class AudioPlayService : BaseService(),
     /**
      * 恢复播放
      */
+    @SuppressLint("WakelockTimeout")
     private fun resume() {
         if (useWakeLock) {
-            wakeLock.acquire(10 * 60 * 1000L)
+            wakeLock.acquire()
             wifiLock?.acquire()
         }
         try {

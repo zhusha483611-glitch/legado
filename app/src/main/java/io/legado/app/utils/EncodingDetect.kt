@@ -2,7 +2,6 @@ package io.legado.app.utils
 
 import android.text.TextUtils
 import io.legado.app.lib.icu4j.CharsetDetector
-import io.legado.app.utils.DebugLog.d
 import org.jsoup.Jsoup
 import java.io.File
 
@@ -92,7 +91,7 @@ object EncodingDetect {
                 }
             }
         } catch (e: Exception) {
-            d("EncodingDetect", "读取文件字节失败: ${e.message}")
+            System.err.println("Error: $e")
         }
         return byteArray.copyOf(pos)
     }

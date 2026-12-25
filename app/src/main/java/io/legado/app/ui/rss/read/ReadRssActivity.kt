@@ -524,9 +524,7 @@ class ReadRssActivity : VMBaseActivity<ActivityRssReadBinding, ReadRssViewModel>
             handler: SslErrorHandler?,
             error: SslError?
         ) {
-            AppLog.put("ReadRss SSL证书异常，已阻止加载")
-            handler?.cancel()
-            binding.root.longSnackbar("SSL证书错误，已阻止继续加载")
+            handler?.proceed()
         }
 
     }

@@ -328,7 +328,7 @@ class EpubFile(var book: Book) {
                                 title = elements[0].text()
                             }
                         } catch (e: IOException) {
-                            e.printOnDebug()
+                            e.printStackTrace()
                         }
                     }
                     val chapter = BookChapter()

@@ -143,7 +143,7 @@ object RealPathUtil {
                     File(filePath).absolutePath
                 }
             } catch (e: IOException) {
-                e.printOnDebug()
+                e.printStackTrace()
             }
         } finally {
             cursor?.close()
