@@ -73,6 +73,7 @@ https://gedoor.github.io/Disclaimer
 ##### 阅读3.0
 * [书源规则](https://mgz0227.github.io/The-tutorial-of-Legado/)
 * [更新日志](/app/src/main/assets/updateLog.md)
+* [项目迭代路线图](docs/ROADMAP.md) · [审计问题与修复任务](docs/AUDIT.md) · [首轮计划：阅读可靠性](docs/iterations/01-reading-reliability.md)
 * [帮助文档](/app/src/main/assets/web/help/md/appHelp.md)
 * [web端书架](https://github.com/gedoor/legado_web_bookshelf)
 * [web端源编辑](https://github.com/gedoor/legado_web_source_editor)

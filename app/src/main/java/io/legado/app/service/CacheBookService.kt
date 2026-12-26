@@ -103,9 +103,9 @@ class CacheBookService : BaseService() {
         bookUrl ?: return
         execute {
             val cacheBook = CacheBook.getOrCreate(bookUrl) ?: return@execute
-            val chapterCount = appDb.bookChapterDao.getChapterCount(bookUrl)
+            val hasChapters = appDb.bookChapterDao.hasChapters(bookUrl)
             val book = cacheBook.book
-            if (chapterCount == 0) {
+            if (!hasChapters) {
                 cacheBook.setLoading()
                 mutex.withLock {
                     val name = book.name

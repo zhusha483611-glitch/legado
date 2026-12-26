@@ -23,6 +23,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ReadManga
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.model.webBook.WebBook
+import io.legado.app.model.webBook.BookChapterList
 import io.legado.app.utils.mapParallelSafe
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
@@ -176,12 +177,7 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
                     WebBook.getBookInfoAwait(source, book)
                 }
                 val toc = WebBook.getChapterListAwait(source, book).getOrThrow()
-                val chapter = toc.getOrElse(book.durChapterIndex) {
-                    toc.last()
-                }
-                val nextChapter = toc.getOrElse(chapter.index) {
-                    toc.first()
-                }
+                val (chapter, nextChapter) = BookChapterList.currentAndNext(toc, book.durChapterIndex)
                 WebBook.getContentAwait(
                     bookSource = source,
                     book = book,

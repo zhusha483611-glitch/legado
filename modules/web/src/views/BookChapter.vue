@@ -113,10 +113,19 @@ import API from '@api'
 import { useLoading } from '@/hooks/loading'
 import { useThrottleFn } from '@vueuse/shared'
 import { isNullOrBlank } from '@/utils/utils'
+import {
+  createChapterRequestDispatch,
+  createChapterRequestSession,
+} from './chapterRequests'
+
+const chapterRequests = createChapterRequestSession()
 
 const content = ref()
 // loading spinner
-const { isLoading, loadingWrapper } = useLoading(content, '正在获取信息')
+const { isLoading, showLoading, closeLoading } = useLoading(
+  content,
+  '正在获取信息',
+)
 const store = useBookStore()
 
 const {
@@ -169,6 +178,7 @@ watchEffect(() => {
     scrollObserver?.observe(loading.value)
   }
 })
+let reachedBottom = false
 const loadMore = () => {
   const index = chapterData.value.slice(-1)[0].index
   if (catalog.value.length - 1 > index) {
@@ -178,11 +188,10 @@ const loadMore = () => {
 }
 // IntersectionObserver回调 底部加载
 const onReachBottom = (entries: IntersectionObserverEntry[]) => {
-  if (isLoading.value) return
   for (const { isIntersecting } of entries) {
-    if (!isIntersecting) return
-    loadMore()
+    reachedBottom = isIntersecting
   }
+  if (reachedBottom && !isLoading.value) loadMore()
 }
 
 // 字体
@@ -297,36 +306,51 @@ const getContent = (index: number, reloadChapter = true, chapterPos = 0) => {
     chapterData.value = []
   }
   const bookUrl = store.readingBook.bookUrl
+  const request = reloadChapter
+    ? chapterRequests.startJump(bookUrl, index)
+    : chapterRequests.startScroll(bookUrl, index)
+  if (!request) return
   const { title, index: chapterIndex } = catalog.value[index]
 
-  loadingWrapper(
-    API.getBookContent(bookUrl, chapterIndex).then(
-      res => {
+  let continueScroll = false
+  const dispatch = createChapterRequestDispatch(chapterRequests, request, index)
+  showLoading()
+  API.getBookContent(bookUrl, chapterIndex)
+    .then(res =>
+      dispatch.success(() => {
         if (res.data.isSuccess) {
-          const data = res.data.data
-          const content = data.split(/\n+/)
+          const content = res.data.data.split(/\n+/)
           chapterData.value.push({ index, content, title })
+          continueScroll = true
           if (reloadChapter) toChapterPos(chapterPos)
         } else {
           ElMessage({ message: res.data.errorMsg, type: 'error' })
-          const content = [res.data.errorMsg]
-          chapterData.value.push({ index, content, title })
+          chapterData.value.push({ index, content: [res.data.errorMsg], title })
         }
         store.setContentLoading(true)
         noPoint.value = false
         store.setShowContent(true)
-        if (!res.data.isSuccess) {
-          throw res.data
-        }
-      },
-      err => {
-        const content = ['获取章节内容失败！']
-        chapterData.value.push({ index, content, title })
+        if (!res.data.isSuccess) throw res.data
+      }),
+    )
+    .catch(err => {
+      const handled = dispatch.error(() => {
+        chapterData.value.push({
+          index,
+          content: ['获取章节内容失败！'],
+          title,
+        })
         store.setShowContent(true)
-        throw err
-      },
-    ),
-  )
+      })
+      if (!handled && !chapterRequests.isCurrent(request)) return
+      throw err
+    })
+    .finally(() => {
+      dispatch.finish(() => {
+        closeLoading()
+        if (continueScroll && reachedBottom) loadMore()
+      })
+    })
 }
 
 // 章节进度跳转和计算
@@ -471,7 +495,9 @@ const ignoreKeyPress = (event: KeyboardEvent) => {
 }
 
 onMounted(async () => {
+  const viewRequest = chapterRequests.startBook('')
   await store.loadWebConfig()
+  if (!chapterRequests.isCurrent(viewRequest)) return
   //获取书籍数据
   const bookUrl = sessionStorage.getItem('bookUrl')
   const name = sessionStorage.getItem('bookName')
@@ -495,8 +521,12 @@ onMounted(async () => {
   }
   onResize()
   window.addEventListener('resize', onResize)
-  loadingWrapper(
-    store.loadWebCatalog(book).then(chapters => {
+  const catalogRequest = chapterRequests.startBook(bookUrl as string)
+  showLoading()
+  store
+    .loadWebCatalog(book)
+    .then(chapters => {
+      if (!chapterRequests.isCurrent(catalogRequest)) return
       store.setReadingBook(book)
       getContent(chapterIndex, true, chapterPos)
       window.addEventListener('keyup', handleKeyPress)
@@ -511,11 +541,17 @@ onMounted(async () => {
       //第二次点击同一本书 页面标题不会变化
       document.title = '...'
       document.title = (name as string) + ' | ' + chapters[chapterIndex].title
-    }),
-  )
+    })
+    .catch(err => {
+      if (chapterRequests.isCurrent(catalogRequest)) throw err
+    })
+    .finally(() => {
+      if (chapterRequests.finish(catalogRequest)) closeLoading()
+    })
 })
 
 onUnmounted(() => {
+  chapterRequests.startBook('')
   window.removeEventListener('keyup', handleKeyPress)
   window.removeEventListener('keydown', ignoreKeyPress)
   window.removeEventListener('resize', onResize)
@@ -648,7 +684,8 @@ onBeforeRouteLeave(async (to, from, next) => {
   }
 
   .chapter {
-    font-family: 'Microsoft YaHei', PingFangSC-Regular, HelveticaNeue-Light,
+    font-family:
+      'Microsoft YaHei', PingFangSC-Regular, HelveticaNeue-Light,
       'Helvetica Neue Light', sans-serif;
     text-align: left;
     padding: 0 65px;
@@ -659,7 +696,8 @@ onBeforeRouteLeave(async (to, from, next) => {
     .content {
       font-size: 18px;
       line-height: 1.8;
-      font-family: 'Microsoft YaHei', PingFangSC-Regular, HelveticaNeue-Light,
+      font-family:
+        'Microsoft YaHei', PingFangSC-Regular, HelveticaNeue-Light,
         'Helvetica Neue Light', sans-serif;
 
       .bottom-bar,

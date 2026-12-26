@@ -307,18 +307,16 @@ object AppWebDav {
         val authorization = authorization ?: return
         if (!NetworkUtils.isAvailable()) return
         val bookProgressFiles = WebDav(bookProgressUrl, authorization).listFiles()
-        val map = hashMapOf<String, WebDavFile>()
+        val map = hashMapOf<String, Long>()
         bookProgressFiles.forEach {
-            map[it.displayName] = it
+            map[it.displayName] = it.lastModify
         }
-        appDb.bookDao.all.forEach { book ->
-            val progressFileName = getProgressFileName(book.name, book.author)
-            val webDavFile = map[progressFileName]
-            webDavFile ?: return
-            if (webDavFile.lastModify <= book.syncTime) {
-                //本地同步时间大于上传时间不用同步
-                return
-            }
+        forEachBookProgressToSync(
+            books = appDb.bookDao.all,
+            remoteLastModify = map,
+            fileName = { getProgressFileName(it.name, it.author) },
+            localSyncTime = { it.syncTime }
+        ) { book ->
             getBookProgress(book)?.let { bookProgress ->
                 if (bookProgress.durChapterIndex > book.durChapterIndex
                     || (bookProgress.durChapterIndex == book.durChapterIndex
@@ -335,4 +333,18 @@ object AppWebDav {
         }
     }
 
+}
+
+internal suspend inline fun <T> forEachBookProgressToSync(
+    books: Iterable<T>,
+    remoteLastModify: Map<String, Long>,
+    fileName: (T) -> String,
+    localSyncTime: (T) -> Long,
+    sync: suspend (T) -> Unit
+) {
+    books.forEach { book ->
+        val remoteTime = remoteLastModify[fileName(book)] ?: return@forEach
+        if (remoteTime <= localSyncTime(book)) return@forEach
+        sync(book)
+    }
 }

@@ -304,6 +304,7 @@ object CacheBook {
          */
         @Synchronized
         fun download(scope: CoroutineScope, context: CoroutineContext) {
+            val sessionToken = ReadBook.currentSessionToken
             val chapterIndex = waitDownloadSet.firstOrNull()
             if (chapterIndex == null) {
                 if (!isLoading && onDownloadSet.isEmpty()) {
@@ -362,13 +363,13 @@ object CacheBook {
                 executeContext = context
             ).onSuccess { content ->
                 onSuccess(chapter)
-                downloadFinish(chapter, content)
+                downloadFinish(chapter, content, sessionToken = sessionToken)
             }.onError {
                 onPreError(chapter, it)
                 //出现错误等待一秒后重新加入待下载列表
                 delay(1000)
                 onPostError(chapter, it)
-                downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}")
+                downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}", sessionToken = sessionToken)
             }.onCancel {
                 onCancel(chapterIndex)
             }.onFinally {
@@ -378,7 +379,7 @@ object CacheBook {
             }.start()
         }
 
-        suspend fun downloadAwait(chapter: BookChapter): String {
+        suspend fun downloadAwait(chapter: BookChapter, sessionToken: Long): String {
             synchronized(this) {
                 onDownloadSet.add(chapter.index)
                 waitDownloadSet.remove(chapter.index)
@@ -386,16 +387,20 @@ object CacheBook {
             try {
                 val content = WebBook.getContentAwait(bookSource, book, chapter)
                 onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
+                ReadBook.completeSession(sessionToken) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                }
                 return content
             } catch (e: Exception) {
                 if (e is CancellationException) {
                     onCancel(chapter.index)
                 }
                 onError(chapter, e)
-                ReadBook.downloadFailChapters[chapter.index] =
-                    (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
+                ReadBook.completeSession(sessionToken) {
+                    ReadBook.downloadFailChapters[chapter.index] =
+                        (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
+                }
                 return "获取正文失败\n${e.localizedMessage}"
             } finally {
                 postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
@@ -407,7 +412,8 @@ object CacheBook {
             scope: CoroutineScope,
             chapter: BookChapter,
             semaphore: Semaphore?,
-            resetPageOffset: Boolean = false
+            resetPageOffset: Boolean = false,
+            sessionToken: Long
         ) {
             if (onDownloadSet.contains(chapter.index)) {
                 return
@@ -424,17 +430,21 @@ object CacheBook {
                 semaphore = semaphore
             ).onSuccess { content ->
                 onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
-                downloadFinish(chapter, content, resetPageOffset)
+                ReadBook.completeSession(sessionToken) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                    downloadFinish(chapter, content, resetPageOffset, sessionToken = sessionToken)
+                }
             }.onError {
                 onError(chapter, it)
-                ReadBook.downloadFailChapters[chapter.index] =
-                    (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
-                downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}", resetPageOffset)
+                ReadBook.completeSession(sessionToken) {
+                    ReadBook.downloadFailChapters[chapter.index] =
+                        (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
+                    downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}", resetPageOffset, sessionToken = sessionToken)
+                }
             }.onCancel {
                 onCancel(chapter.index)
-                downloadFinish(chapter, "download canceled", resetPageOffset, true)
+                downloadFinish(chapter, "download canceled", resetPageOffset, true, sessionToken)
             }.onFinally {
                 postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
             }.start()
@@ -444,13 +454,15 @@ object CacheBook {
             chapter: BookChapter,
             content: String,
             resetPageOffset: Boolean = false,
-            canceled: Boolean = false
+            canceled: Boolean = false,
+            sessionToken: Long = ReadBook.currentSessionToken
         ) {
-            if (ReadBook.book?.bookUrl == book.bookUrl) {
+            if (ReadBook.isSessionCurrent(sessionToken) && ReadBook.book?.bookUrl == book.bookUrl) {
                 ReadBook.contentLoadFinish(
                     book, chapter, content,
                     resetPageOffset = resetPageOffset,
-                    canceled = canceled
+                    canceled = canceled,
+                    sessionToken = sessionToken
                 )
             }
         }

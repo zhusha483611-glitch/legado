@@ -9,6 +9,7 @@ import type {
 } from '@/book'
 import type { webReadConfig } from '@/web'
 import { ElMessage } from 'element-plus/es'
+import { searchResultsForShelf } from './searchResults'
 
 const default_config: webReadConfig = {
   theme: 0,
@@ -25,6 +26,7 @@ const default_config: webReadConfig = {
   },
 }
 let webReadConfigLoadedDate: Date | undefined
+let catalogRequestId = 0
 
 export const useBookStore = defineStore('book', {
   state: () => {
@@ -108,16 +110,18 @@ export const useBookStore = defineStore('book', {
     async loadWebCatalog(
       book: typeof this.readingBook,
     ): Promise<BookChapter[]> {
+      const requestId = ++catalogRequestId
       const { bookUrl, name, chapterIndex } = book
       const fetchChapterList_promise = API.getChapterList(
         bookUrl as string,
       ).then(res => {
         const { isSuccess, data, errorMsg } = res.data
         if (isSuccess === false) {
-          ElMessage.error(errorMsg)
+          if (requestId === catalogRequestId) ElMessage.error(errorMsg)
           throw new Error()
         }
         if (
+          requestId === catalogRequestId &&
           bookUrl === this.readingBook.bookUrl &&
           data.length !== this.catalog.length &&
           data.length > 0 &&
@@ -125,9 +129,9 @@ export const useBookStore = defineStore('book', {
         ) {
           ElMessage.info(`书籍${name}: 章节目录已更新`)
         }
-        this.catalog = data
+        if (requestId === catalogRequestId) this.catalog = data
         console.log(`书籍${name}: 章节目录已更新`)
-        return this.catalog
+        return data
       })
       if (
         bookUrl === this.readingBook.bookUrl &&
@@ -176,15 +180,8 @@ export const useBookStore = defineStore('book', {
     setMiniInterface(mini: boolean) {
       this.miniInterface = mini
     },
-    async setSearchBooks(books: SeachBook[]) {
-      books.forEach(book => {
-        const isSeachBook = this.shelf.every(
-          item => item.bookUrl !== book.bookUrl,
-        )
-        if (isSeachBook === true) {
-          this.searchBooks.push(book)
-        }
-      })
+    setSearchBooks(books: SeachBook[]) {
+      this.searchBooks = searchResultsForShelf(books, this.shelf)
     },
     clearSearchBooks() {
       this.searchBooks = []

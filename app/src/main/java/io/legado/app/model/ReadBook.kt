@@ -56,9 +56,49 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
+internal class ReadSessionGate {
+    private var session = 0L
+    private var ready = true
+
+    @Synchronized
+    fun begin(effects: () -> Unit = {}): Long {
+        val token = ++session
+        ready = false
+        effects()
+        return token
+    }
+
+    @Synchronized
+    fun isCurrent(token: Long): Boolean = ready && token == session
+
+    @Synchronized
+    fun current(): Long = session
+
+    @Synchronized
+    fun finish(token: Long): Boolean {
+        if (token != session) return false
+        ready = true
+        return true
+    }
+
+    @Synchronized
+    fun complete(token: Long, effects: () -> Unit): Boolean {
+        if (!ready || token != session) return false
+        effects()
+        return true
+    }
+}
+
 
 @Suppress("MemberVisibilityCanBePrivate")
 object ReadBook : CoroutineScope by MainScope() {
+    private val sessionGate = ReadSessionGate()
+    private val sessionTransitionLock = Any()
+    private val sessionToken: Long get() = sessionGate.current()
+    internal val currentSessionToken: Long get() = sessionGate.current()
+    internal fun isSessionCurrent(token: Long): Boolean = sessionGate.isCurrent(token)
+    internal fun completeSession(token: Long, effects: () -> Unit): Boolean =
+        sessionGate.complete(token, effects)
     var book: Book? = null
     var callBack: CallBack? = null
     var inBookshelf = false
@@ -73,7 +113,7 @@ object ReadBook : CoroutineScope by MainScope() {
     var nextTextChapter: TextChapter? = null
     var bookSource: BookSource? = null
     var msg: String? = null
-    private val loadingChapters = arrayListOf<Int>()
+    private val loadingChapters = hashMapOf<Int, Long>()
     private val readRecord = ReadRecord()
     private val chapterLoadingJobs = ConcurrentHashMap<Int, Coroutine<*>>()
     private val prevChapterLoadingLock = Mutex()
@@ -96,65 +136,73 @@ object ReadBook : CoroutineScope by MainScope() {
     val executor = globalExecutor
 
     fun resetData(book: Book) {
-        releaseAndCancel()
-        ReadBook.book = book
-        readRecord.bookName = book.name
-        readRecord.readTime = appDb.readRecordDao.getReadTime(book.name) ?: 0
-        chapterSize = appDb.bookChapterDao.getChapterCount(book.bookUrl)
-        simulatedChapterSize = if (book.readSimulating()) {
-            book.simulatedTotalChapterNum()
-        } else {
-            chapterSize
+        val token = synchronized(sessionTransitionLock) {
+            val token = sessionGate.begin {
+                loadingChapters.clear()
+                downloadedChapters.clear()
+                downloadFailChapters.clear()
+            }
+            releaseAndCancel()
+            ReadBook.book = book
+            readRecord.bookName = book.name
+            readRecord.readTime = appDb.readRecordDao.getReadTime(book.name) ?: 0
+            chapterSize = appDb.bookChapterDao.getChapterCount(book.bookUrl)
+            simulatedChapterSize = if (book.readSimulating()) {
+                book.simulatedTotalChapterNum()
+            } else {
+                chapterSize
+            }
+            contentProcessor = ContentProcessor.get(book)
+            durChapterIndex = book.durChapterIndex
+            durChapterPos = book.durChapterPos
+            isLocalBook = book.isLocal
+            clearTextChapter()
+            upWebBook(book)
+            lastBookProgress = null
+            webBookProgress = null
+            TextFile.clear()
+            sessionGate.finish(token)
+            token
         }
-        contentProcessor = ContentProcessor.get(book)
-        durChapterIndex = book.durChapterIndex
-        durChapterPos = book.durChapterPos
-        isLocalBook = book.isLocal
-        clearTextChapter()
-        callBack?.upContent()
-        callBack?.upMenuView()
-        callBack?.upPageAnim()
-        upWebBook(book)
-        lastBookProgress = null
-        webBookProgress = null
-        TextFile.clear()
-        synchronized(this) {
-            loadingChapters.clear()
-            downloadedChapters.clear()
-            downloadFailChapters.clear()
-        }
+        sessionGate.complete(token) { callBack?.upContent() }
+        sessionGate.complete(token) { callBack?.upMenuView() }
+        sessionGate.complete(token) { callBack?.upPageAnim() }
     }
 
     fun upData(book: Book) {
-        releaseAndCancel()
-        ReadBook.book = book
-        chapterSize = appDb.bookChapterDao.getChapterCount(book.bookUrl)
-        simulatedChapterSize = if (book.readSimulating()) {
-            book.simulatedTotalChapterNum()
-        } else {
-            chapterSize
+        val token = synchronized(sessionTransitionLock) {
+            val token = sessionGate.begin {
+                loadingChapters.clear()
+                downloadedChapters.clear()
+                downloadFailChapters.clear()
+            }
+            releaseAndCancel()
+            ReadBook.book = book
+            chapterSize = appDb.bookChapterDao.getChapterCount(book.bookUrl)
+            simulatedChapterSize = if (book.readSimulating()) {
+                book.simulatedTotalChapterNum()
+            } else {
+                chapterSize
+            }
+            if (durChapterIndex != book.durChapterIndex) {
+                durChapterIndex = book.durChapterIndex
+                durChapterPos = book.durChapterPos
+                clearTextChapter()
+            }
+            if (curTextChapter?.isCompleted == false) {
+                curTextChapter = null
+            }
+            if (nextTextChapter?.isCompleted == false) {
+                nextTextChapter = null
+            }
+            if (prevTextChapter?.isCompleted == false) {
+                prevTextChapter = null
+            }
+            upWebBook(book)
+            sessionGate.finish(token)
+            token
         }
-        if (durChapterIndex != book.durChapterIndex) {
-            durChapterIndex = book.durChapterIndex
-            durChapterPos = book.durChapterPos
-            clearTextChapter()
-        }
-        if (curTextChapter?.isCompleted == false) {
-            curTextChapter = null
-        }
-        if (nextTextChapter?.isCompleted == false) {
-            nextTextChapter = null
-        }
-        if (prevTextChapter?.isCompleted == false) {
-            prevTextChapter = null
-        }
-        callBack?.upMenuView()
-        upWebBook(book)
-        synchronized(this) {
-            loadingChapters.clear()
-            downloadedChapters.clear()
-            downloadFailChapters.clear()
-        }
+        sessionGate.complete(token) { callBack?.upMenuView() }
     }
 
     fun upWebBook(book: Book) {
@@ -569,10 +617,12 @@ object ReadBook : CoroutineScope by MainScope() {
         resetPageOffset: Boolean = false,
         success: (() -> Unit)? = null
     ) {
+        val token = sessionToken
         Coroutine.async {
+            if (!sessionGate.isCurrent(token)) return@async
             val book = book!!
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return@async
-            if (addLoading(index)) {
+            if (addLoading(index, token)) {
                 BookHelp.getContent(book, chapter)?.let {
                     contentLoadFinish(
                         book,
@@ -580,12 +630,14 @@ object ReadBook : CoroutineScope by MainScope() {
                         it,
                         upContent,
                         resetPageOffset,
+                        sessionToken = token,
                         success = success
                     )
                 } ?: download(
                     downloadScope,
                     chapter,
-                    resetPageOffset
+                    resetPageOffset,
+                    sessionToken = token
                 )
             }
         }.onError {
@@ -599,17 +651,19 @@ object ReadBook : CoroutineScope by MainScope() {
         resetPageOffset: Boolean = false,
         success: (() -> Unit)? = null
     ) = withContext(IO) {
-        if (addLoading(index)) {
+        val token = sessionToken
+        if (!sessionGate.isCurrent(token)) return@withContext
+        if (addLoading(index, token)) {
             try {
                 val book = book!!
                 val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)!!
-                val content = BookHelp.getContent(book, chapter) ?: downloadAwait(chapter)
-                contentLoadFinishAwait(book, chapter, content, upContent, resetPageOffset)
-                success?.invoke()
+                val content = BookHelp.getContent(book, chapter) ?: downloadAwait(chapter, token)
+                contentLoadFinishAwait(book, chapter, content, upContent, resetPageOffset, token)
+                sessionGate.complete(token) { success?.invoke() }
             } catch (e: Exception) {
                 AppLog.put("加载正文出错\n${e.localizedMessage}")
             } finally {
-                removeLoading(index)
+                removeLoading(index, token)
             }
         }
     }
@@ -618,19 +672,22 @@ object ReadBook : CoroutineScope by MainScope() {
      * 下载正文
      */
     private suspend fun downloadIndex(index: Int) {
+        val token = sessionToken
+        if (!sessionGate.isCurrent(token)) return
         if (index < 0) return
         if (index > chapterSize - 1) {
-            upToc()
+            upToc(token)
             return
         }
         val book = book ?: return
         val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return
         if (BookHelp.hasContent(book, chapter)) {
-            downloadedChapters.add(chapter.index)
+            sessionGate.complete(token) { downloadedChapters.add(chapter.index) }
         } else {
             delay(1000)
-            if (addLoading(index)) {
-                download(downloadScope, chapter, false, preDownloadSemaphore)
+            if (!sessionGate.isCurrent(token)) return
+            if (addLoading(index, token)) {
+                download(downloadScope, chapter, false, preDownloadSemaphore, sessionToken = token)
             }
         }
     }
@@ -643,12 +700,13 @@ object ReadBook : CoroutineScope by MainScope() {
         chapter: BookChapter,
         resetPageOffset: Boolean,
         semaphore: Semaphore? = null,
-        success: (() -> Unit)? = null
+        success: (() -> Unit)? = null,
+        sessionToken: Long = this.sessionToken
     ) {
-        val book = book ?: return removeLoading(chapter.index)
+        val book = book ?: return removeLoading(chapter.index, sessionToken)
         val bookSource = bookSource
         if (bookSource != null) {
-            CacheBook.getOrCreate(bookSource, book).download(scope, chapter, semaphore)
+            CacheBook.getOrCreate(bookSource, book).download(scope, chapter, semaphore, sessionToken = sessionToken)
         } else {
             val msg = if (book.isLocal) "无内容" else "没有书源"
             contentLoadFinish(
@@ -656,38 +714,43 @@ object ReadBook : CoroutineScope by MainScope() {
                 chapter,
                 "加载正文失败\n$msg",
                 resetPageOffset = resetPageOffset,
+                sessionToken = sessionToken,
                 success = success
             )
         }
     }
 
-    private suspend fun downloadAwait(chapter: BookChapter): String {
+    private suspend fun downloadAwait(chapter: BookChapter, sessionToken: Long = this.sessionToken): String {
         val book = book!!
         val bookSource = bookSource
         if (bookSource != null) {
-            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter)
+            return CacheBook.getOrCreate(bookSource, book).downloadAwait(chapter, sessionToken)
         } else {
             val msg = if (book.isLocal) "无内容" else "没有书源"
             return "加载正文失败\n$msg"
         }
     }
 
-    @Synchronized
-    private fun addLoading(index: Int): Boolean {
-        if (loadingChapters.contains(index)) return false
-        loadingChapters.add(index)
-        return true
+    private fun addLoading(index: Int, token: Long): Boolean {
+        var added = false
+        sessionGate.complete(token) {
+            if (index !in loadingChapters) {
+                loadingChapters[index] = token
+                added = true
+            }
+        }
+        return added
     }
 
-    @Synchronized
-    fun removeLoading(index: Int) {
-        loadingChapters.remove(index)
+    fun removeLoading(index: Int, token: Long = sessionToken) {
+        sessionGate.complete(token) {
+            if (loadingChapters[index] == token) loadingChapters.remove(index)
+        }
     }
 
     /**
      * 内容加载完成
      */
-    @Synchronized
     fun contentLoadFinish(
         book: Book,
         chapter: BookChapter,
@@ -695,13 +758,15 @@ object ReadBook : CoroutineScope by MainScope() {
         upContent: Boolean = true,
         resetPageOffset: Boolean,
         canceled: Boolean = false,
-        success: (() -> Unit)? = null
+        success: (() -> Unit)? = null,
+        sessionToken: Long = this.sessionToken
     ) {
-        removeLoading(chapter.index)
+        if (!sessionGate.isCurrent(sessionToken)) return
+        removeLoading(chapter.index, sessionToken)
         if (canceled || chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
             return
         }
-        chapterLoadingJobs[chapter.index]?.cancel()
+        if (!sessionGate.complete(sessionToken) { chapterLoadingJobs[chapter.index]?.cancel() }) return
         val job = Coroutine.async(this, start = CoroutineStart.LAZY) {
             val contentProcessor = ContentProcessor.get(book.name, book.origin)
             val displayTitle = chapter.getDisplayTitle(
@@ -716,51 +781,58 @@ object ReadBook : CoroutineScope by MainScope() {
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> curChapterLoadingLock.withLock {
+                    if (!sessionGate.isCurrent(sessionToken)) return@withLock
                     withContext(Main) {
                         ensureActive()
-                        curTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { curTextChapter = textChapter }) return@withContext
                     }
-                    callBack?.upMenuView()
+                    if (!sessionGate.isCurrent(sessionToken)) return@withLock
+                    if (!sessionGate.complete(sessionToken) { callBack?.upMenuView() }) return@withLock
                     var available = false
                     for (page in textChapter.layoutChannel) {
+                        if (!sessionGate.isCurrent(sessionToken)) return@withLock
                         val index = page.index
                         if (!available && page.containPos(durChapterPos)) {
                             if (upContent) {
-                                callBack?.upContent(offset, resetPageOffset)
+                                if (!sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }) return@withLock
                             }
                             available = true
                         }
                         if (upContent && isScroll) {
                             if (max(index - 3, 0) < durPageIndex) {
-                                callBack?.upContent(offset, false)
+                                if (!sessionGate.complete(sessionToken) { callBack?.upContent(offset, false) }) return@withLock
                             }
                         }
-                        callBack?.onLayoutPageCompleted(index, page)
+                        if (!sessionGate.complete(sessionToken) { callBack?.onLayoutPageCompleted(index, page) }) return@withLock
                     }
-                    if (upContent) callBack?.upContent(offset, !available && resetPageOffset)
-                    curPageChanged()
-                    callBack?.contentLoadFinish()
+                    if (!sessionGate.isCurrent(sessionToken)) return@withLock
+                    if (upContent && !sessionGate.complete(sessionToken) { callBack?.upContent(offset, !available && resetPageOffset) }) return@withLock
+                    if (!sessionGate.complete(sessionToken) { curPageChanged() }) return@withLock
+                    sessionGate.complete(sessionToken) { callBack?.contentLoadFinish() }
                 }
 
                 -1 -> prevChapterLoadingLock.withLock {
+                    if (!sessionGate.isCurrent(sessionToken)) return@withLock
                     withContext(Main) {
                         ensureActive()
-                        prevTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { prevTextChapter = textChapter }) return@withContext
                     }
                     textChapter.layoutChannel.receiveAsFlow().collect()
-                    if (upContent) callBack?.upContent(offset, resetPageOffset)
+                    if (upContent) sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }
                 }
 
                 1 -> nextChapterLoadingLock.withLock {
+                    if (!sessionGate.isCurrent(sessionToken)) return@withLock
                     withContext(Main) {
                         ensureActive()
-                        nextTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { nextTextChapter = textChapter }) return@withContext
                     }
                     for (page in textChapter.layoutChannel) {
+                        if (!sessionGate.isCurrent(sessionToken)) return@withLock
                         if (page.index > 1) {
                             continue
                         }
-                        if (upContent) callBack?.upContent(offset, resetPageOffset)
+                        if (upContent && !sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }) return@withLock
                     }
                 }
             }
@@ -770,12 +842,14 @@ object ReadBook : CoroutineScope by MainScope() {
             if (it is CancellationException) {
                 return@onError
             }
-            AppLog.put("ChapterProvider ERROR", it)
-            appCtx.toastOnUi("ChapterProvider ERROR:\n${it.stackTraceStr}")
+            sessionGate.complete(sessionToken) {
+                AppLog.put("ChapterProvider ERROR", it)
+                appCtx.toastOnUi("ChapterProvider ERROR:\n${it.stackTraceStr}")
+            }
         }.onSuccess {
-            success?.invoke()
+            sessionGate.complete(sessionToken) { success?.invoke() }
         }
-        chapterLoadingJobs[chapter.index] = job
+        if (!sessionGate.complete(sessionToken) { chapterLoadingJobs[chapter.index] = job }) return
         job.start()
     }
 
@@ -784,9 +858,11 @@ object ReadBook : CoroutineScope by MainScope() {
         chapter: BookChapter,
         content: String,
         upContent: Boolean = true,
-        resetPageOffset: Boolean
+        resetPageOffset: Boolean,
+        sessionToken: Long = this.sessionToken
     ) {
-        removeLoading(chapter.index)
+        if (!sessionGate.isCurrent(sessionToken)) return
+        removeLoading(chapter.index, sessionToken)
         if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) {
             return
         }
@@ -803,51 +879,58 @@ object ReadBook : CoroutineScope by MainScope() {
             )
             when (val offset = chapter.index - durChapterIndex) {
                 0 -> {
-                    curTextChapter?.cancelLayout()
+                    if (!sessionGate.isCurrent(sessionToken)) return@runCatching
+                    if (!sessionGate.complete(sessionToken) { curTextChapter?.cancelLayout() }) return@runCatching
                     withContext(Main) {
-                        curTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { curTextChapter = textChapter }) return@withContext
                     }
-                    callBack?.upMenuView()
+                    if (!sessionGate.isCurrent(sessionToken)) return@runCatching
+                    if (!sessionGate.complete(sessionToken) { callBack?.upMenuView() }) return@runCatching
                     var available = false
                     for (page in textChapter.layoutChannel) {
+                        if (!sessionGate.isCurrent(sessionToken)) return@runCatching
                         val index = page.index
                         if (!available && page.containPos(durChapterPos)) {
                             if (upContent) {
-                                callBack?.upContent(offset, resetPageOffset)
+                                if (!sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }) return@runCatching
                             }
                             available = true
                         }
                         if (upContent && isScroll) {
                             if (max(index - 3, 0) < durPageIndex) {
-                                callBack?.upContent(offset, false)
+                                if (!sessionGate.complete(sessionToken) { callBack?.upContent(offset, false) }) return@runCatching
                             }
                         }
-                        callBack?.onLayoutPageCompleted(index, page)
+                        if (!sessionGate.complete(sessionToken) { callBack?.onLayoutPageCompleted(index, page) }) return@runCatching
                     }
-                    if (upContent) callBack?.upContent(offset, !available && resetPageOffset)
-                    curPageChanged()
-                    callBack?.contentLoadFinish()
+                    if (!sessionGate.isCurrent(sessionToken)) return@runCatching
+                    if (upContent && !sessionGate.complete(sessionToken) { callBack?.upContent(offset, !available && resetPageOffset) }) return@runCatching
+                    if (!sessionGate.complete(sessionToken) { curPageChanged() }) return@runCatching
+                    sessionGate.complete(sessionToken) { callBack?.contentLoadFinish() }
                 }
 
                 -1 -> {
-                    prevTextChapter?.cancelLayout()
+                    if (!sessionGate.isCurrent(sessionToken)) return@runCatching
+                    if (!sessionGate.complete(sessionToken) { prevTextChapter?.cancelLayout() }) return@runCatching
                     withContext(Main) {
-                        prevTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { prevTextChapter = textChapter }) return@withContext
                     }
                     textChapter.layoutChannel.receiveAsFlow().collect()
-                    if (upContent) callBack?.upContent(offset, resetPageOffset)
+                    if (upContent) sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }
                 }
 
                 1 -> {
-                    nextTextChapter?.cancelLayout()
+                    if (!sessionGate.isCurrent(sessionToken)) return@runCatching
+                    if (!sessionGate.complete(sessionToken) { nextTextChapter?.cancelLayout() }) return@runCatching
                     withContext(Main) {
-                        nextTextChapter = textChapter
+                        if (!sessionGate.complete(sessionToken) { nextTextChapter = textChapter }) return@withContext
                     }
                     for (page in textChapter.layoutChannel) {
+                        if (!sessionGate.isCurrent(sessionToken)) return@runCatching
                         if (page.index > 1) {
                             continue
                         }
-                        if (upContent) callBack?.upContent(offset, resetPageOffset)
+                        if (upContent && !sessionGate.complete(sessionToken) { callBack?.upContent(offset, resetPageOffset) }) return@runCatching
                     }
                 }
             }
@@ -855,13 +938,19 @@ object ReadBook : CoroutineScope by MainScope() {
             if (it is CancellationException) {
                 return@onFailure
             }
-            AppLog.put("ChapterProvider ERROR", it)
-            appCtx.toastOnUi("ChapterProvider ERROR:\n${it.stackTraceStr}")
+            sessionGate.complete(sessionToken) {
+                AppLog.put("ChapterProvider ERROR", it)
+                appCtx.toastOnUi("ChapterProvider ERROR:\n${it.stackTraceStr}")
+            }
         }
     }
 
     @Synchronized
-    fun upToc() {
+    fun upToc() = upToc(null)
+
+    @Synchronized
+    private fun upToc(sessionToken: Long?) {
+        if (sessionToken != null && !sessionGate.isCurrent(sessionToken)) return
         val bookSource = bookSource ?: return
         val book = book ?: return
         if (!book.canUpdate) return
@@ -871,18 +960,22 @@ object ReadBook : CoroutineScope by MainScope() {
         val oldBook = book.copy()
         WebBook.getChapterList(this, bookSource, book).onSuccess(IO) { cList ->
             ensureActive()
-            if (cList.size > chapterSize) {
-                if (oldBook.bookUrl == book.bookUrl) {
-                    appDb.bookDao.update(book)
-                } else {
-                    appDb.bookDao.replace(oldBook, book)
-                    BookHelp.updateCacheFolder(oldBook, book)
+            val update = {
+                if (cList.size > chapterSize) {
+                    if (oldBook.bookUrl == book.bookUrl) {
+                        appDb.bookDao.update(book)
+                    } else {
+                        appDb.bookDao.replace(oldBook, book)
+                        BookHelp.updateCacheFolder(oldBook, book)
+                    }
+                    appDb.bookChapterDao.delByBook(oldBook.bookUrl)
+                    appDb.bookChapterDao.insert(*cList.toTypedArray())
+                    onChapterListUpdated(book, false)
+                    if (nextTextChapter == null) loadContent(durChapterIndex + 1)
                 }
-                appDb.bookChapterDao.delByBook(oldBook.bookUrl)
-                appDb.bookChapterDao.insert(*cList.toTypedArray())
-                onChapterListUpdated(book, false)
-                nextTextChapter ?: loadContent(durChapterIndex + 1)
             }
+            if (sessionToken == null) update()
+            else sessionGate.complete(sessionToken, update)
         }
     }
 

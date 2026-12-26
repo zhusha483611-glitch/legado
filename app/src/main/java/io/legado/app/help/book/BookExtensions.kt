@@ -30,9 +30,8 @@ import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
 import java.io.File
 import java.time.LocalDate
-import java.time.Period.between
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.max
 import kotlin.math.min
 
 
@@ -352,17 +351,24 @@ fun Book.getExportFileName(
 }
 
 // 根据当前日期计算章节总数
-fun Book.simulatedTotalChapterNum(): Int {
-    return if (readSimulating()) {
-        val currentDate = LocalDate.now()
-        val daysPassed = between(config.startDate, currentDate).days + 1
-        // 计算当前应该解锁到哪一章
-        val chaptersToUnlock =
-            max(0, (config.startChapter ?: 0) + (daysPassed * config.dailyChapters))
-        min(totalChapterNum, chaptersToUnlock)
-    } else {
-        totalChapterNum
+fun Book.simulatedTotalChapterNum(): Int = simulatedTotalChapterNum(LocalDate.now())
+
+internal fun Book.simulatedTotalChapterNum(currentDate: LocalDate): Int {
+    if (!readSimulating()) return totalChapterNum
+    val daysPassed = ChronoUnit.DAYS.between(config.startDate ?: currentDate, currentDate) + 1
+    val dailyChapters = config.dailyChapters.toLong()
+    val totalChapters = totalChapterNum.coerceAtLeast(0).toLong()
+    val unlockedToday = try {
+        Math.multiplyExact(daysPassed, dailyChapters)
+    } catch (_: ArithmeticException) {
+        return if ((daysPassed < 0) == (dailyChapters < 0)) totalChapters.toInt() else 0
     }
+    val chaptersToUnlock = try {
+        Math.addExact((config.startChapter ?: 0).toLong(), unlockedToday)
+    } catch (_: ArithmeticException) {
+        return if (unlockedToday > 0) totalChapters.toInt() else 0
+    }
+    return chaptersToUnlock.coerceIn(0L, totalChapters).toInt()
 }
 
 fun Book.readSimulating(): Boolean {

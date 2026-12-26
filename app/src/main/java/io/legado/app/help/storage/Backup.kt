@@ -27,6 +27,7 @@ import io.legado.app.utils.getFile
 import io.legado.app.utils.getSharedPreferences
 import io.legado.app.utils.isContentScheme
 import io.legado.app.utils.normalizeFileName
+import io.legado.app.utils.openInputStream
 import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.outputStream
 import io.legado.app.utils.writeToOutputStream
@@ -40,10 +41,15 @@ import splitties.init.appCtx
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 /**
  * 备份
@@ -207,7 +213,6 @@ object Backup {
             paths[i] = backupPath + File.separator + paths[i]
         }
         FileUtils.delete(zipFilePath)
-        FileUtils.delete(zipFilePath.replace("tmp_", ""))
         val backupFileName = if (AppConfig.onlyLatestBackup) {
             "backup.zip"
         } else {
@@ -265,33 +270,139 @@ object Backup {
 
     @Throws(Exception::class)
     @Suppress("SameParameterValue")
-    private fun copyBackup(context: Context, uri: Uri, fileName: String) {
-        val treeDoc = DocumentFile.fromTreeUri(context, uri)!!
-        treeDoc.findFile(fileName)?.delete()
-        val fileDoc = treeDoc.createFile("", fileName)
-            ?: throw NoStackTraceException("创建文件失败")
-        val outputS = fileDoc.openOutputStream()
-            ?: throw NoStackTraceException("打开OutputStream失败")
-        outputS.use {
-            FileInputStream(zipFilePath).use { inputS ->
-                inputS.copyTo(outputS)
+    private suspend fun copyBackup(context: Context, uri: Uri, fileName: String) {
+        val source = File(zipFilePath)
+        verifyBackupZip(source)
+        val expectedDigest = digestBackupFile(source)
+        val treeDoc = DocumentFile.fromTreeUri(context, uri)
+            ?: throw NoStackTraceException("无法访问备份目录")
+        val stagingName = ".$fileName.${System.nanoTime()}.tmp"
+        val stagingDoc = treeDoc.createFile("application/zip", stagingName)
+            ?: throw NoStackTraceException("创建临时备份失败")
+        var retainStaging = false
+        try {
+            val output = stagingDoc.openOutputStream()
+                ?: throw NoStackTraceException("打开临时备份失败")
+            output.use {
+                FileInputStream(zipFilePath).use { input ->
+                    copyWithCancellation(input, it)
+                }
             }
+            val stagedInput = stagingDoc.openInputStream()
+                ?: throw NoStackTraceException("无法验证临时备份")
+            if (!MessageDigest.isEqual(expectedDigest, digestBackupStream(stagedInput))) {
+                throw IOException("临时备份内容校验失败")
+            }
+            currentCoroutineContext().ensureActive()
+            val oldExists = treeDoc.findFile(fileName) != null
+            val finalName = if (oldExists) {
+                "${fileName.removeSuffix(".zip")}-${System.currentTimeMillis()}.zip"
+            } else {
+                fileName
+            }
+            var renamed = false
+            val publishedName = try {
+                publishSafBackup(finalName, oldExists) { name ->
+                    stagingDoc.renameTo(name).also { renamed = it }
+                }
+            } finally {
+                if (renamed) retainStaging = true
+            }
+            if (oldExists) {
+                AppLog.put("旧备份已保留，新备份另存为 $publishedName")
+            }
+        } finally {
+            if (!retainStaging) stagingDoc.delete()
         }
     }
 
     @Throws(Exception::class)
     @Suppress("SameParameterValue")
-    private fun copyBackup(rootFile: File, fileName: String) {
-        FileInputStream(File(zipFilePath)).use { inputS ->
-            val file = FileUtils.createFileIfNotExist(rootFile, fileName)
-            FileOutputStream(file).use { outputS ->
-                inputS.copyTo(outputS)
-            }
-        }
+    private suspend fun copyBackup(rootFile: File, fileName: String) {
+        val file = File(rootFile, fileName)
+        publishBackupFile(File(zipFilePath), file)
     }
 
     fun clearCache() {
         FileUtils.delete(backupPath)
         FileUtils.delete(zipFilePath)
+    }
+}
+
+internal fun publishSafBackup(
+    finalName: String,
+    oldExists: Boolean,
+    rename: (String) -> Boolean
+): String {
+    if (!rename(finalName)) {
+        throw IOException(if (oldExists) "旧备份已保留，临时备份未能改名" else "发布备份失败")
+    }
+    return finalName
+}
+
+internal suspend fun publishBackupFile(
+    source: File,
+    target: File,
+    copy: suspend (InputStream, OutputStream) -> Unit = ::copyWithCancellation
+) {
+    val temp = File.createTempFile(".${target.name}.", ".tmp", target.parentFile)
+    var keepTemp = false
+    try {
+        FileInputStream(source).use { input ->
+            FileOutputStream(temp).use { output ->
+                copy(input, output)
+                output.fd.sync()
+            }
+        }
+        verifyBackupZip(temp)
+        currentCoroutineContext().ensureActive()
+        if (!temp.renameTo(target)) {
+            if (target.exists()) {
+                keepTemp = true
+                throw IOException("旧备份已保留，新备份另存为 ${temp.name}")
+            }
+            throw IOException("发布备份失败")
+        }
+    } finally {
+        if (!keepTemp) temp.delete()
+    }
+}
+
+private suspend fun copyWithCancellation(input: InputStream, output: OutputStream) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val size = input.read(buffer)
+        if (size < 0) return
+        output.write(buffer, 0, size)
+    }
+}
+
+private suspend fun verifyBackupZip(file: File) {
+    ZipFile(file).use { zip ->
+        val entries = zip.entries()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (entries.hasMoreElements()) {
+            currentCoroutineContext().ensureActive()
+            zip.getInputStream(entries.nextElement()).use { input ->
+                while (input.read(buffer) >= 0) currentCoroutineContext().ensureActive()
+            }
+        }
+    }
+}
+
+private suspend fun digestBackupFile(file: File): ByteArray =
+    digestBackupStream(FileInputStream(file))
+
+private suspend fun digestBackupStream(input: InputStream): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    input.use {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val size = it.read(buffer)
+            if (size < 0) return digest.digest()
+            digest.update(buffer, 0, size)
+        }
     }
 }

@@ -8,6 +8,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.ChapterWordCount
 import io.legado.app.data.entities.rule.TocRule
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
@@ -31,6 +32,14 @@ import kotlin.coroutines.coroutineContext
  * 获取目录
  */
 object BookChapterList {
+
+    internal fun currentAndNext(
+        chapters: List<BookChapter>,
+        currentIndex: Int
+    ): Pair<BookChapter, BookChapter> {
+        val chapter = chapters.getOrElse(currentIndex) { chapters.last() }
+        return chapter to chapters.getOrElse(chapter.index + 1) { chapters.first() }
+    }
 
     suspend fun analyzeChapterList(
         bookSource: BookSource,
@@ -163,7 +172,9 @@ object BookChapterList {
             list.getOrElse(book.simulatedTotalChapterNum() - 1) { list.last() }
                 .getDisplayTitle(replaceRules, book.getUseReplaceRule())
         coroutineContext.ensureActive()
-        getWordCount(list, book)
+        if (AppConfig.tocCountWords && appDb.bookChapterDao.hasChapters(book.bookUrl)) {
+            restoreWordCounts(list, appDb.bookChapterDao.getWordCounts(book.bookUrl))
+        }
         return list
     }
 
@@ -269,18 +280,13 @@ object BookChapterList {
         return Pair(chapterList, nextUrlList)
     }
 
-    private fun getWordCount(list: ArrayList<BookChapter>, book: Book) {
-        if (!AppConfig.tocCountWords) {
-            return
-        }
-        val chapterList = appDb.bookChapterDao.getChapterList(book.bookUrl)
-        if (chapterList.isNotEmpty()) {
-            val map = chapterList.associateBy({ it.getFileName() }, { it.wordCount })
-            for (bookChapter in list) {
-                val wordCount = map[bookChapter.getFileName()]
-                if (wordCount != null) {
-                    bookChapter.wordCount = wordCount
-                }
+    internal fun restoreWordCounts(chapters: List<BookChapter>, counts: List<ChapterWordCount>) {
+        // Refresh responses include titleMD5 in JSON when the old directory existed.
+        chapters.forEach { it.getFileName() }
+        for (saved in counts) {
+            val chapter = chapters.getOrNull(saved.index) ?: continue
+            if (chapter.title == saved.title) {
+                chapter.wordCount = saved.wordCount
             }
         }
     }

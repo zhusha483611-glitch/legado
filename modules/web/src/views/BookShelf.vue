@@ -92,10 +92,12 @@ import API, {
   setApiEntryPoint,
 } from '@api'
 import { validatorHttpUrl } from '@/utils/utils'
+import { createSearchResultSession } from '@/store/searchResults'
 import type { Book, SeachBook } from '@/book'
 import type { webReadConfig } from '@/web'
 
 const store = useBookStore()
+const searchResultSession = createSearchResultSession()
 const isNight = computed(() => store.isNight)
 
 /** shortcuts of `store.setConfig` */
@@ -146,6 +148,7 @@ watchEffect(() => {
 //搜索在线书籍
 const searchBook = () => {
   if (searchWord.value == '') return
+  const request = searchResultSession.start()
   books.value = []
   store.clearSearchBooks()
   showLoading()
@@ -153,6 +156,7 @@ const searchBook = () => {
   API.search(
     searchWord.value,
     searcBooks => {
+      if (!searchResultSession.isCurrent(request)) return
       if (isLoading) {
         closeLoading()
       }
@@ -166,6 +170,7 @@ const searchBook = () => {
       }
     },
     () => {
+      if (!searchResultSession.isCurrent(request)) return
       closeLoading()
       if (books.value.length == 0) {
         ElMessage.info('搜索结果为空')

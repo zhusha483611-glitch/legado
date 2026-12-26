@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.ChapterWordCount
 
 @Dao
 interface BookChapterDao {
@@ -28,8 +29,14 @@ interface BookChapterDao {
     @Query("select * from chapters where bookUrl = :bookUrl and `title` = :title")
     fun getChapter(bookUrl: String, title: String): BookChapter?
 
-    @Query("select count(url) from chapters where bookUrl = :bookUrl")
+    @Query("select count(*) from chapters where bookUrl = :bookUrl")
     fun getChapterCount(bookUrl: String): Int
+
+    @Query("select exists(select 1 from chapters where bookUrl = :bookUrl)")
+    fun hasChapters(bookUrl: String): Boolean
+
+    @Query("select `index`, title, wordCount from chapters where bookUrl = :bookUrl and wordCount is not null")
+    fun getWordCounts(bookUrl: String): List<ChapterWordCount>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg bookChapter: BookChapter)
